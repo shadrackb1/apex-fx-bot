@@ -528,6 +528,9 @@ async function connect() {
     send({ balance: 1, subscribe: 1, req_id: nextReq() });
     send({ ticks: SYMBOL, subscribe: 1, req_id: nextReq() });
     send({ portfolio: 1, req_id: nextReq() });
+    for (const t of state.openTrades) {
+      send({ proposal_open_contract: 1, contract_id: t.contractId, subscribe: 1, req_id: nextReq() });
+    }
 
     clearInterval(watchdogTimer);
     watchdogTimer = setInterval(() => {
@@ -548,11 +551,24 @@ async function connect() {
     let msg;
     try { msg = JSON.parse(event.data); } catch (e) { return; }
     if (msg.msg_type === 'portfolio' && msg.portfolio) {
+      const active = new Set((msg.portfolio.contracts || []).map((c) => Number(c.contract_id)).filter(Boolean));
       for (const c of msg.portfolio.contracts || []) {
         if (Number(c.contract_id) && !findOpen(c.contract_id)) {
           send({ proposal_open_contract: 1, contract_id: c.contract_id, subscribe: 1, req_id: nextReq() });
         }
       }
+      const before = state.openTrades.length;
+      state.openTrades = state.openTrades.filter((t) => {
+        const id = Number(t.contractId);
+        if (active.has(id)) return true;
+        const ageMs = Date.now() - new Date(t.openedAt).getTime();
+        if (ageMs > 120000) {
+          log('PRUNE stale open trade', t.contractId, 'age', Math.round(ageMs / 1000), 's');
+          return false;
+        }
+        return true;
+      });
+      if (state.openTrades.length !== before) saveState();
     }
     handleMessage(msg);
   });
