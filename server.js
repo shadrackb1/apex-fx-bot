@@ -279,7 +279,6 @@ function onContract(msg) {
       log('DAILY LOSS LIMIT REACHED', state.dailyProfit);
     }
     log('CLOSED', trade.contractId, trade.status, 'profit', profit, 'total', state.totalProfit, 'daily', state.dailyProfit);
-    notify(`CLOSE ${trade.status} #${trade.contractId} profit $${profit.toFixed(2)} total $${state.totalProfit.toFixed(2)} balance $${state.balance === null ? '?' : Number(state.balance).toFixed(2)}`);
     saveState();
   }
 }
