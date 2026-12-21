@@ -15,6 +15,8 @@ const DAILY_LOSS_LIMIT = Number(process.env.DAILY_LOSS_LIMIT_USD || 20);
 const MAX_OPEN = Number(process.env.MAX_OPEN_TRADES || 3);
 const COOLDOWN_MS = Number(process.env.COOLDOWN_MS || 30000);
 const DURATION_TICKS = Number(process.env.DURATION_TICKS || 5);
+const TAKE_PROFIT_TRADE = Number(process.env.TAKE_PROFIT_TRADE_USD || 0.30);
+const ALERT_URL = process.env.TRADE_ALERT_URL || 'https://ntfy.sh/apex-fx-bot-pixel-20261221';
 const TRADE_ENABLED = String(process.env.TRADE_ENABLED || 'true').toLowerCase() !== 'false';
 const API_BASE = 'https://api.derivws.com';
 const STATE_FILE = path.join(__dirname, 'bot-state.json');
@@ -36,6 +38,7 @@ const state = {
   dailyLossLimit: DAILY_LOSS_LIMIT,
   stake: STAKE,
   maxOpen: MAX_OPEN,
+  takeProfitTrade: TAKE_PROFIT_TRADE,
   openTrades: [],
   trades: [],
   ticks: [],
@@ -53,6 +56,7 @@ let reconnectTimer = null;
 let watchdogTimer = null;
 let balanceTimer = null;
 let proposalPending = false;
+let lastOrderAt = 0;
 let requestSeq = 1;
 let pendingTrade = null;
 let stopped = false;
@@ -67,6 +71,15 @@ function now() {
 
 function log(...args) {
   console.log(now(), ...args);
+}
+
+function notify(text) {
+  if (!ALERT_URL) return;
+  fetch(ALERT_URL, {
+    method: 'POST',
+    headers: { 'Title': 'Apex FX Bot', 'Priority': 'default', 'Tags': 'chart_with_upwards_trend' },
+    body: text,
+  }).catch(() => {});
 }
 
 function saveState() {
@@ -179,9 +192,7 @@ function requestProposal(contractType) {
 function maybeTrade() {
   if (state.ticks.length < 2) return;
   if (!canOpenTrade().ok) return;
-  const lastTrade = state.trades[0];
-  const lastOpenAt = lastTrade && lastTrade.closedAt ? new Date(lastTrade.closedAt).getTime() : 0;
-  if (Date.now() - lastOpenAt < COOLDOWN_MS) return;
+  if (Date.now() - lastOrderAt < COOLDOWN_MS) return;
   const a = state.ticks[state.ticks.length - 2].quote;
   const b = state.ticks[state.ticks.length - 1].quote;
   if (b > a) requestProposal('CALL');
@@ -203,6 +214,7 @@ function onProposal(msg) {
 
 function onBuy(msg) {
   if (!msg.buy || !msg.buy.contract_id) return;
+  lastOrderAt = Date.now();
   const b = msg.buy;
   if (typeof b.balance_after === 'number') state.balance = b.balance_after;
   const trade = {
@@ -220,6 +232,7 @@ function onBuy(msg) {
   pendingTrade = null;
   proposalPending = false;
   log('BUY', trade.contractId, trade.direction, 'price', b.buy_price, 'balance', b.balance_after);
+  notify(`OPEN ${trade.direction} #${trade.contractId} stake $${STAKE} balance $${b.balance_after}`);
   send({ proposal_open_contract: 1, contract_id: b.contract_id, subscribe: 1, req_id: nextReq() });
   send({ balance: 1, subscribe: 1, req_id: nextReq() });
   saveState();
@@ -236,6 +249,12 @@ function onContract(msg) {
   if (!trade) return;
   if (typeof c.profit === 'number') trade.profit = c.profit;
   trade.status = c.status || trade.status;
+  trade.peakProfit = Math.max(trade.peakProfit || 0, Number(c.profit || 0));
+  if (!c.is_sold && c.status === 'open' && Number(c.profit || 0) >= TAKE_PROFIT_TRADE && c.is_valid_to_sell !== 0 && !trade.sellRequested) {
+    trade.sellRequested = true;
+    log('TAKE PROFIT SELL', trade.contractId, 'profit', c.profit);
+    send({ sell: Number(c.contract_id), price: 0, req_id: nextReq() });
+  }
   if (c.is_sold) {
     const profit = Number(c.profit || 0);
     trade.profit = profit;
@@ -260,6 +279,7 @@ function onContract(msg) {
       log('DAILY LOSS LIMIT REACHED', state.dailyProfit);
     }
     log('CLOSED', trade.contractId, trade.status, 'profit', profit, 'total', state.totalProfit, 'daily', state.dailyProfit);
+    notify(`CLOSE ${trade.status} #${trade.contractId} profit $${profit.toFixed(2)} total $${state.totalProfit.toFixed(2)} balance $${state.balance === null ? '?' : Number(state.balance).toFixed(2)}`);
     saveState();
   }
 }
@@ -272,6 +292,10 @@ function handleMessage(msg) {
     if (msg.msg_type === 'proposal' || msg.msg_type === 'buy') {
       proposalPending = false;
       pendingTrade = null;
+    }
+    if (msg.msg_type === 'sell' && msg.echo_req && msg.echo_req.sell) {
+      const t = findOpen(msg.echo_req.sell);
+      if (t) t.sellRequested = false;
     }
     return;
   }
@@ -448,6 +472,13 @@ function htmlPage() {
 </main>
 </body>
 </html>`;
+}
+
+const SELF_URL = process.env.RENDER_EXTERNAL_URL || process.env.SELF_URL || '';
+if (SELF_URL) {
+  setInterval(() => {
+    fetch(`${SELF_URL.replace(/\/$/, '')}/health`).catch(() => {});
+  }, 10 * 60 * 1000);
 }
 
 const server = http.createServer((req, res) => {
