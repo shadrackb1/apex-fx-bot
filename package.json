@@ -1,0 +1,14 @@
+{
+  "name": "apex-fx-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Demo-only Deriv options bot with a status page and strict risk caps.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: apex-fx-bot
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.17.0
+      - key: DERIV_ACCOUNT_ID
+        value: DOT95327988
+      - key: DERIV_APP_ID
+        value: 35irYlgyu2hf3Vy36Wzwt
+      - key: DERIV_PAT
+        sync: false
+      - key: DERIV_SYMBOL
+        value: R_100
+      - key: STAKE_USD
+        value: 1
+      - key: TARGET_PROFIT_USD
+        value: 200
+      - key: DAILY_LOSS_LIMIT_USD
+        value: 20
+      - key: MAX_OPEN_TRADES
+        value: 3
+      - key: COOLDOWN_MS
+        value: 30000
+      - key: DURATION_TICKS
+        value: 5
+      - key: TRADE_ENABLED
+        value: true
