@@ -237,6 +237,7 @@ const STRATEGIES = {
     return null;
   },
   digit_over_1: () => 'DIGITOVER',
+  digit_differs_5: () => 'DIGITDIFF',
 };
 
 function lastDigit(price) {
@@ -253,11 +254,11 @@ function evaluateStrategies() {
       if (!signal) continue;
       const entry = h[i].quote;
       const exit = h[i + DURATION_TICKS].quote;
-      const won = signal === 'DIGITOVER' ? lastDigit(exit) > 1 : (signal === 'CALL' ? exit > entry : exit < entry);
+      const won = signal === 'DIGITOVER' ? lastDigit(exit) > 1 : (signal === 'DIGITDIFF' ? lastDigit(exit) !== 5 : (signal === 'CALL' ? exit > entry : exit < entry));
       if (won) wins++; else losses++;
       total++;
     }
-    const winProfit = name === 'digit_over_1' ? 0.22 : WIN_PROFIT_PER_TRADE;
+    const winProfit = name === 'digit_over_1' ? 0.22 : (name === 'digit_differs_5' ? 0.09 : WIN_PROFIT_PER_TRADE);
     const profit = Math.round((wins * winProfit - losses * STAKE) * 100) / 100;
     out[name] = { wins, losses, total, winRate: total ? Math.round((wins / total) * 1000) / 10 : 0, profit };
   }
@@ -309,6 +310,7 @@ function requestProposal(contractType) {
     req_id,
   };
   if (contractType === 'DIGITOVER') proposalReq.barrier = 1;
+  if (contractType === 'DIGITDIFF') proposalReq.barrier = 5;
   send(proposalReq);
 }
 
