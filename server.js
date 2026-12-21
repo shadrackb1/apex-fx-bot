@@ -21,6 +21,7 @@ const ALERT_MIN_INTERVAL_MS = Number(process.env.ALERT_MIN_INTERVAL_MS || 10000)
 const STRATEGY_REFRESH_MS = Number(process.env.STRATEGY_REFRESH_MS || 15000);
 const MIN_STRATEGY_SAMPLES = Number(process.env.MIN_STRATEGY_SAMPLES || 20);
 const WIN_PROFIT_PER_TRADE = 0.92;
+const DEFAULT_STRATEGY = process.env.DEFAULT_STRATEGY || 'momentum';
 const TRADE_ENABLED = String(process.env.TRADE_ENABLED || 'true').toLowerCase() !== 'false';
 const API_BASE = 'https://api.derivws.com';
 const STATE_FILE = path.join(__dirname, 'bot-state.json');
@@ -43,7 +44,7 @@ const state = {
   stake: STAKE,
   maxOpen: MAX_OPEN,
   takeProfitTrade: TAKE_PROFIT_TRADE,
-  activeStrategy: 'momentum',
+  activeStrategy: DEFAULT_STRATEGY,
   strategyStats: {},
   tickHistorySize: 0,
   openTrades: [],
@@ -68,7 +69,7 @@ let requestSeq = 1;
 let pendingTrade = null;
 let stopped = false;
 let tickHistory = [];
-let activeStrategy = 'momentum';
+let activeStrategy = DEFAULT_STRATEGY;
 let lastStrategyEvalAt = 0;
 let alertQueue = [];
 let alertTimer = null;
@@ -235,7 +236,12 @@ const STRATEGIES = {
     if (c < b && b < a) return 'CALL';
     return null;
   },
+  digit_over_1: () => 'DIGITOVER',
 };
+
+function lastDigit(price) {
+  return Number(Number(price).toFixed(2).slice(-1));
+}
 
 function evaluateStrategies() {
   const h = tickHistory;
@@ -247,11 +253,12 @@ function evaluateStrategies() {
       if (!signal) continue;
       const entry = h[i].quote;
       const exit = h[i + DURATION_TICKS].quote;
-      const won = signal === 'CALL' ? exit > entry : exit < entry;
+      const won = signal === 'DIGITOVER' ? lastDigit(exit) > 1 : (signal === 'CALL' ? exit > entry : exit < entry);
       if (won) wins++; else losses++;
       total++;
     }
-    const profit = Math.round((wins * WIN_PROFIT_PER_TRADE - losses * STAKE) * 100) / 100;
+    const winProfit = name === 'digit_over_1' ? 0.22 : WIN_PROFIT_PER_TRADE;
+    const profit = Math.round((wins * winProfit - losses * STAKE) * 100) / 100;
     out[name] = { wins, losses, total, winRate: total ? Math.round((wins / total) * 1000) / 10 : 0, profit };
   }
   return out;
@@ -289,7 +296,7 @@ function requestProposal(contractType) {
   state.lastSignal = { contractType, strategy: activeStrategy, at: now(), quote: state.lastTick && state.lastTick.quote };
   const req_id = nextReq();
   pendingTrade = { req_id, contractType, strategy: activeStrategy };
-  send({
+  const proposalReq = {
     proposal: 1,
     subscribe: 1,
     amount: STAKE,
@@ -300,7 +307,9 @@ function requestProposal(contractType) {
     duration: DURATION_TICKS,
     duration_unit: 't',
     req_id,
-  });
+  };
+  if (contractType === 'DIGITOVER') proposalReq.barrier = 1;
+  send(proposalReq);
 }
 
 function maybeTrade() {
