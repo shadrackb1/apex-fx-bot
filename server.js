@@ -79,7 +79,7 @@ function notify(text) {
     method: 'POST',
     headers: { 'Title': 'Apex FX Bot', 'Priority': 'default', 'Tags': 'chart_with_upwards_trend' },
     body: text,
-  }).catch(() => {});
+  }).then((r) => { if (!r.ok) log('ALERT FAIL', r.status); }).catch((e) => log('ALERT ERROR', e.message));
 }
 
 function saveState() {
@@ -250,7 +250,7 @@ function onContract(msg) {
   if (typeof c.profit === 'number') trade.profit = c.profit;
   trade.status = c.status || trade.status;
   trade.peakProfit = Math.max(trade.peakProfit || 0, Number(c.profit || 0));
-  if (!c.is_sold && c.status === 'open' && Number(c.profit || 0) >= TAKE_PROFIT_TRADE && c.is_valid_to_sell !== 0 && !trade.sellRequested) {
+  if (!c.is_sold && c.status === 'open' && !c.is_expired && Number(c.profit || 0) >= TAKE_PROFIT_TRADE && Number(c.is_valid_to_sell) === 1 && !trade.sellRequested) {
     trade.sellRequested = true;
     log('TAKE PROFIT SELL', trade.contractId, 'profit', c.profit);
     send({ sell: Number(c.contract_id), price: 0, req_id: nextReq() });
