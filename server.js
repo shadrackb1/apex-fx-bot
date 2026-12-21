@@ -17,6 +17,10 @@ const COOLDOWN_MS = Number(process.env.COOLDOWN_MS || 30000);
 const DURATION_TICKS = Number(process.env.DURATION_TICKS || 5);
 const TAKE_PROFIT_TRADE = Number(process.env.TAKE_PROFIT_TRADE_USD || 0.30);
 const ALERT_URL = process.env.TRADE_ALERT_URL || 'https://ntfy.sh/apex-fx-bot-pixel-20261221';
+const ALERT_MIN_INTERVAL_MS = Number(process.env.ALERT_MIN_INTERVAL_MS || 10000);
+const STRATEGY_REFRESH_MS = Number(process.env.STRATEGY_REFRESH_MS || 15000);
+const MIN_STRATEGY_SAMPLES = Number(process.env.MIN_STRATEGY_SAMPLES || 20);
+const WIN_PROFIT_PER_TRADE = 0.92;
 const TRADE_ENABLED = String(process.env.TRADE_ENABLED || 'true').toLowerCase() !== 'false';
 const API_BASE = 'https://api.derivws.com';
 const STATE_FILE = path.join(__dirname, 'bot-state.json');
@@ -39,6 +43,9 @@ const state = {
   stake: STAKE,
   maxOpen: MAX_OPEN,
   takeProfitTrade: TAKE_PROFIT_TRADE,
+  activeStrategy: 'momentum',
+  strategyStats: {},
+  tickHistorySize: 0,
   openTrades: [],
   trades: [],
   ticks: [],
@@ -60,6 +67,12 @@ let lastOrderAt = 0;
 let requestSeq = 1;
 let pendingTrade = null;
 let stopped = false;
+let tickHistory = [];
+let activeStrategy = 'momentum';
+let lastStrategyEvalAt = 0;
+let alertQueue = [];
+let alertTimer = null;
+let lastAlertAt = 0;
 
 function eatDay() {
   return new Date(Date.now() + 3 * 3600 * 1000).toISOString().slice(0, 10);
@@ -75,11 +88,31 @@ function log(...args) {
 
 function notify(text) {
   if (!ALERT_URL) return;
-  fetch(ALERT_URL, {
-    method: 'POST',
-    headers: { 'Title': 'Apex FX Bot', 'Priority': 'default', 'Tags': 'chart_with_upwards_trend' },
-    body: text,
-  }).then((r) => { if (!r.ok) log('ALERT FAIL', r.status); }).catch((e) => log('ALERT ERROR', e.message));
+  alertQueue.push(text);
+  if (alertQueue.length > 50) alertQueue = alertQueue.slice(-50);
+  scheduleAlertFlush();
+}
+
+function scheduleAlertFlush() {
+  if (alertTimer || !alertQueue.length) return;
+  const wait = Math.max(0, lastAlertAt + ALERT_MIN_INTERVAL_MS - Date.now());
+  alertTimer = setTimeout(async () => {
+    alertTimer = null;
+    if (!alertQueue.length) return;
+    const lines = alertQueue.splice(0, 50);
+    lastAlertAt = Date.now();
+    try {
+      const r = await fetch(ALERT_URL, {
+        method: 'POST',
+        headers: { 'Title': 'Apex FX Bot', 'Priority': 'default', 'Tags': 'chart_with_upwards_trend' },
+        body: lines.join('\n'),
+      });
+      if (!r.ok) log('ALERT FAIL', r.status);
+    } catch (e) {
+      log('ALERT ERROR', e.message);
+    }
+    if (alertQueue.length) scheduleAlertFlush();
+  }, wait);
 }
 
 function saveState() {
@@ -168,13 +201,94 @@ function canOpenTrade() {
   return { ok: true };
 }
 
+const STRATEGIES = {
+  momentum: (t, i) => {
+    if (i < 1) return null;
+    if (t[i].quote > t[i - 1].quote) return 'CALL';
+    if (t[i].quote < t[i - 1].quote) return 'PUT';
+    return null;
+  },
+  reversal: (t, i) => {
+    if (i < 1) return null;
+    if (t[i].quote > t[i - 1].quote) return 'PUT';
+    if (t[i].quote < t[i - 1].quote) return 'CALL';
+    return null;
+  },
+  breakout: (t, i) => {
+    if (i < 5) return null;
+    const prev = t.slice(i - 5, i).reduce((sum, x) => sum + x.quote, 0) / 5;
+    if (t[i].quote > prev) return 'CALL';
+    if (t[i].quote < prev) return 'PUT';
+    return null;
+  },
+  trend3: (t, i) => {
+    if (i < 3) return null;
+    const a = t[i - 2].quote, b = t[i - 1].quote, c = t[i].quote;
+    if (c > b && b > a) return 'CALL';
+    if (c < b && b < a) return 'PUT';
+    return null;
+  },
+  reversal3: (t, i) => {
+    if (i < 3) return null;
+    const a = t[i - 2].quote, b = t[i - 1].quote, c = t[i].quote;
+    if (c > b && b > a) return 'PUT';
+    if (c < b && b < a) return 'CALL';
+    return null;
+  },
+};
+
+function evaluateStrategies() {
+  const h = tickHistory;
+  const out = {};
+  for (const name of Object.keys(STRATEGIES)) {
+    let wins = 0, losses = 0, total = 0;
+    for (let i = 10; i + DURATION_TICKS < h.length; i++) {
+      const signal = STRATEGIES[name](h, i);
+      if (!signal) continue;
+      const entry = h[i].quote;
+      const exit = h[i + DURATION_TICKS].quote;
+      const won = signal === 'CALL' ? exit > entry : exit < entry;
+      if (won) wins++; else losses++;
+      total++;
+    }
+    const profit = Math.round((wins * WIN_PROFIT_PER_TRADE - losses * STAKE) * 100) / 100;
+    out[name] = { wins, losses, total, winRate: total ? Math.round((wins / total) * 1000) / 10 : 0, profit };
+  }
+  return out;
+}
+
+function selectStrategy(force) {
+  if (!force && Date.now() - lastStrategyEvalAt < STRATEGY_REFRESH_MS) return;
+  if (tickHistory.length < MIN_STRATEGY_SAMPLES + DURATION_TICKS + 10) return;
+  const stats = evaluateStrategies();
+  let best = activeStrategy;
+  let bestRate = -1;
+  let bestProfit = -Infinity;
+  for (const name of Object.keys(stats)) {
+    const s = stats[name];
+    if (s.total < MIN_STRATEGY_SAMPLES) continue;
+    if (s.winRate > bestRate || (s.winRate === bestRate && s.profit > bestProfit)) {
+      best = name;
+      bestRate = s.winRate;
+      bestProfit = s.profit;
+    }
+  }
+  if (best !== activeStrategy) {
+    log('STRATEGY SWITCH', activeStrategy, '->', best, 'evals', JSON.stringify(stats));
+    activeStrategy = best;
+  }
+  state.activeStrategy = activeStrategy;
+  state.strategyStats = stats;
+  lastStrategyEvalAt = Date.now();
+}
+
 function requestProposal(contractType) {
   const check = canOpenTrade();
   if (!check.ok) return;
   proposalPending = true;
-  state.lastSignal = { contractType, at: now(), quote: state.lastTick && state.lastTick.quote };
+  state.lastSignal = { contractType, strategy: activeStrategy, at: now(), quote: state.lastTick && state.lastTick.quote };
   const req_id = nextReq();
-  pendingTrade = { req_id, contractType };
+  pendingTrade = { req_id, contractType, strategy: activeStrategy };
   send({
     proposal: 1,
     subscribe: 1,
@@ -190,13 +304,11 @@ function requestProposal(contractType) {
 }
 
 function maybeTrade() {
-  if (state.ticks.length < 2) return;
+  if (tickHistory.length < 3) return;
   if (!canOpenTrade().ok) return;
   if (Date.now() - lastOrderAt < COOLDOWN_MS) return;
-  const a = state.ticks[state.ticks.length - 2].quote;
-  const b = state.ticks[state.ticks.length - 1].quote;
-  if (b > a) requestProposal('CALL');
-  else if (b < a) requestProposal('PUT');
+  const signal = STRATEGIES[activeStrategy](tickHistory, tickHistory.length - 1);
+  if (signal) requestProposal(signal);
 }
 
 function onProposal(msg) {
@@ -220,6 +332,7 @@ function onBuy(msg) {
   const trade = {
     contractId: b.contract_id,
     direction: pendingTrade ? pendingTrade.contractType : 'UNKNOWN',
+    strategy: pendingTrade ? pendingTrade.strategy : activeStrategy,
     stake: STAKE,
     buyPrice: b.buy_price,
     payout: b.payout,
@@ -309,6 +422,10 @@ function handleMessage(msg) {
     state.lastTick = t;
     state.ticks.push(t);
     if (state.ticks.length > 40) state.ticks.shift();
+    tickHistory.push(t);
+    if (tickHistory.length > 2000) tickHistory.shift();
+    state.tickHistorySize = tickHistory.length;
+    selectStrategy(false);
     maybeTrade();
   } else if (msg.msg_type === 'proposal') {
     onProposal(msg);
