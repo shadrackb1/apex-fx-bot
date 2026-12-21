@@ -22,6 +22,10 @@ const STRATEGY_REFRESH_MS = Number(process.env.STRATEGY_REFRESH_MS || 15000);
 const MIN_STRATEGY_SAMPLES = Number(process.env.MIN_STRATEGY_SAMPLES || 20);
 const WIN_PROFIT_PER_TRADE = 0.92;
 const DEFAULT_STRATEGY = process.env.DEFAULT_STRATEGY || 'momentum';
+const RANDOM_FILTER = String(process.env.RANDOM_FILTER || 'false').toLowerCase() === 'true';
+const RANDOM_SKIP_RATE = Number(process.env.RANDOM_SKIP_RATE || 0.25);
+const RANDOM_LOSS_PAUSE_MIN_MS = Number(process.env.RANDOM_LOSS_PAUSE_MIN_MS || 8000);
+const RANDOM_LOSS_PAUSE_MAX_MS = Number(process.env.RANDOM_LOSS_PAUSE_MAX_MS || 20000);
 const TRADE_ENABLED = String(process.env.TRADE_ENABLED || 'true').toLowerCase() !== 'false';
 const API_BASE = 'https://api.derivws.com';
 const STATE_FILE = path.join(__dirname, 'bot-state.json');
@@ -45,6 +49,15 @@ const state = {
   maxOpen: MAX_OPEN,
   takeProfitTrade: TAKE_PROFIT_TRADE,
   activeStrategy: DEFAULT_STRATEGY,
+  randomFilter: {
+    enabled: RANDOM_FILTER,
+    skipRate: RANDOM_SKIP_RATE,
+    lossPauseMinMs: RANDOM_LOSS_PAUSE_MIN_MS,
+    lossPauseMaxMs: RANDOM_LOSS_PAUSE_MAX_MS,
+    skippedSignals: 0,
+    lossPauses: 0,
+    pausedUntil: null,
+  },
   strategyStats: {},
   tickHistorySize: 0,
   openTrades: [],
@@ -74,6 +87,7 @@ let lastStrategyEvalAt = 0;
 let alertQueue = [];
 let alertTimer = null;
 let lastAlertAt = 0;
+let randomPauseUntil = 0;
 
 function eatDay() {
   return new Date(Date.now() + 3 * 3600 * 1000).toISOString().slice(0, 10);
@@ -318,6 +332,14 @@ function maybeTrade() {
   if (tickHistory.length < 3) return;
   if (!canOpenTrade().ok) return;
   if (Date.now() - lastOrderAt < COOLDOWN_MS) return;
+  if (RANDOM_FILTER) {
+    if (Date.now() < randomPauseUntil) return;
+    if (Math.random() < RANDOM_SKIP_RATE) {
+      state.randomFilter.skippedSignals += 1;
+      lastOrderAt = Date.now();
+      return;
+    }
+  }
   const signal = STRATEGIES[activeStrategy](tickHistory, tickHistory.length - 1);
   if (signal) requestProposal(signal);
 }
@@ -391,6 +413,13 @@ function onContract(msg) {
     state.dailyProfit = Math.round((state.dailyProfit + profit) * 100) / 100;
     state.trades.unshift(trade);
     state.trades = state.trades.slice(0, 100);
+    if (RANDOM_FILTER && profit < 0) {
+      const pauseMs = RANDOM_LOSS_PAUSE_MIN_MS + Math.floor(Math.random() * Math.max(1, RANDOM_LOSS_PAUSE_MAX_MS - RANDOM_LOSS_PAUSE_MIN_MS + 1));
+      randomPauseUntil = Date.now() + pauseMs;
+      state.randomFilter.lossPauses += 1;
+      state.randomFilter.pausedUntil = new Date(randomPauseUntil).toISOString();
+      log('RANDOM LOSS PAUSE', pauseMs, 'ms');
+    }
     if (state.totalProfit >= state.targetProfit) {
       state.targetReached = true;
       state.state = 'target reached';
