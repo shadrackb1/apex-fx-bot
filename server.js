@@ -234,7 +234,7 @@ function onBuy(msg) {
   log('BUY', trade.contractId, trade.direction, 'price', b.buy_price, 'balance', b.balance_after);
   notify(`OPEN ${trade.direction} #${trade.contractId} stake $${STAKE} balance $${b.balance_after}`);
   send({ proposal_open_contract: 1, contract_id: b.contract_id, subscribe: 1, req_id: nextReq() });
-  send({ balance: 1, subscribe: 1, req_id: nextReq() });
+  send({ balance: 1, req_id: nextReq() });
   saveState();
 }
 
