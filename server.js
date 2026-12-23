@@ -289,7 +289,7 @@ function selectStrategy(force) {
   for (const name of Object.keys(stats)) {
     const s = stats[name];
     if (s.total < MIN_STRATEGY_SAMPLES) continue;
-    if (s.winRate > bestRate || (s.winRate === bestRate && s.profit > bestProfit)) {
+    if (s.profit > bestProfit || (s.profit === bestProfit && s.winRate > bestRate)) {
       best = name;
       bestRate = s.winRate;
       bestProfit = s.profit;
